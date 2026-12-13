@@ -58,11 +58,5 @@ El modelo GLM quasi-verosímil (`glmQLFit` / `glmQLFTest`) identificó **7 genes
 ![Volcano Plot (edgeR)](05_resultados_R/3_Volcano_Plot_edgeR.png)
 ![Heatmap Genes Diferenciales (edgeR)](05_resultados_R/4_Heatmap_edgeR.png)
 
-## Incidencias técnicas resueltas
-- **Rutas entre Windows y WSL:** las rutas largas con espacios y tildes provocaban errores `No such file or directory` en Bash, por lo que los datos se movieron al sistema de archivos nativo de Linux (`~/unir/secuenciacion/Actividad2/00_inputs/`).
-- **Lecturas desemparejadas en 4 genes simulados:** `CNR1`, `GPR151`, `UBR2` y `KSR2` almacenan ambas lecturas del fragmento en el mismo archivo (`R1` o `R2`), por lo que el modo pareado estricto de Trimmomatic y Salmon las descarta.
-- **Identificadores de transcrito sin cabecera:** `Transcrito_a_Gen.tsv` se leyó con `header = FALSE`, limpiando sufijos de versión (`.1`, `.2`) con `sub("\\..*", "", ...)` y activando `ignoreTxVersion = TRUE` en `tximport`.
-- **Validación cruzada frente a `fastp + BWA-MEM + DESeq2`:** `DESeq2` reportó `9` genes significativos y `edgeR` confirmó `7`, dejando `SH2B1` y `POMC` en el límite del umbral por el comportamiento más conservador de `glmQLFTest` con pocas réplicas.
-
 ## Limitaciones del diseño
 Los resultados tienen carácter **estrictamente exploratorio** por tres motivos: tamaño muestral reducido (`n = 2` frente a `n = 3`), confusión total con edad y sexo (`Obeso 1` corresponde a varones adultos de `40` y `80` años y `Normopeso` a población infantil de `1` a `10` años) y uso de lecturas simuladas restringidas a `37` genes candidatos.
