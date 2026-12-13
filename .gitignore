@@ -1,0 +1,18 @@
+# Lecturas FASTQ e índices pesados
+00_inputs/Fastqs/*
+!00_inputs/Fastqs/.gitkeep
+01_trimmomatic/
+03_salmon_index/
+*.fastq
+*.fastq.gz
+*.fq.gz
+
+# Reportes intermedios regenerables
+00_fastqc_raw/
+02_fastqc_trimmed/
+
+# Objetos binarios y temporales de R
+05_resultados_R/*.rds
+.Rhistory
+.RData
+.Rproj.user/
