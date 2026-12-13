@@ -1,0 +1,16 @@
+name: rna_validacion
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - fastqc
+  - multiqc
+  - trimmomatic
+  - salmon
+  - r-base
+  - bioconductor-tximport
+  - bioconductor-edger
+  - r-readr
+  - r-dplyr
+  - r-pheatmap
+  - r-ggplot2
