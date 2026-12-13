@@ -3,14 +3,17 @@ channels:
   - conda-forge
   - bioconda
 dependencies:
-  - fastqc
-  - multiqc
-  - trimmomatic
-  - salmon
-  - r-base
-  - bioconductor-tximport
-  - bioconductor-edger
-  - r-readr
-  - r-dplyr
-  - r-pheatmap
-  - r-ggplot2
+  - fastqc=0.12.1
+  - multiqc=1.35
+  - trimmomatic=0.42
+  - salmon=2.13.0
+  - r-base=4.6.1
+  - bioconductor-tximport=1.40.0
+  - bioconductor-edger=4.10.7
+  - r-readr=2.2.0
+  - r-dplyr=1.2.1
+  - r-pheatmap=1.0.13
+  - r-ggplot2=4.0.5
+  - r-knitr=1.52
+  - r-rmarkdown=2.32
+  - r-ragg=1.6.0
