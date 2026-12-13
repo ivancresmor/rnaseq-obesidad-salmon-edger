@@ -1,0 +1,5 @@
+=== VERSIONES HERRAMIENTAS BIOINFORMÁTICAS (WSL) ===
+FastQC v0.12.1
+multiqc, version 1.35
+Trimmomatic: 0.42+70cbe99
+salmon 2.13.0
