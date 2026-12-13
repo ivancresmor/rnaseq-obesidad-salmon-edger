@@ -1,0 +1,334 @@
+---
+title: "Análisis de Expresión Diferencial en Obesidad (Validación con Salmon y edgeR)"
+author: "Grupo de Trabajo - Máster en Bioinformática (UNIR)"
+date: "`r Sys.Date()`"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    theme: flatly
+    highlight: tango
+    code_folding: show
+---
+
+```{r setup, include=FALSE}
+# Configuración global de los bloques de código y directorio de trabajo
+knitr::opts_chunk$set(
+  echo = TRUE,
+  warning = FALSE,
+  message = FALSE,
+  fig.align = "center"
+)
+
+# Fijar el directorio raíz del proyecto en WSL
+knitr::opts_knit$set(root.dir = "//wsl.localhost/Ubuntu/home/ivanc/unir/secuenciacion/Actividad2")
+```
+
+# 1. Introducción y Objetivo del Análisis
+
+Este documento recoge el flujo alternativo de validación bioinformática para el estudio de expresión diferencial de genes asociados a la obesidad mediante RNA-seq. Como complemento al flujo principal realizado con herramientas de alineamiento tradicional (*fastp* + *BWA-MEM* + *DESeq2*), aquí se emplea una estrategia basada en pseudoalineamiento a nivel de transcrito con **Salmon**, agregación génica mediante **tximport** y modelado estadístico conservador con **edgeR**.
+
+El contraste experimental evalúa las diferencias de expresión entre el grupo **Sobrepeso/Obeso1** ($n = 2$: Abraham Simpson y Homer Simpson) frente al grupo control **Normopeso** ($n = 3$: Bart Simpson, Lisa Simpson y Maggie Simpson).
+
+---
+
+# 2. Carga de Librerías e Importación de Datos
+
+En esta etapa se cargan los paquetes necesarios y se importan las cuantificaciones generadas por Salmon (`quant.sf`). Dado que Salmon estima la abundancia a nivel de isoforma (706 transcritos), se utiliza `tximport` junto con la tabla de equivalencias `Transcrito_a_Gen.tsv` para resumir los conteos a nivel de gen (37 genes) aplicando la corrección `lengthScaledTPM`.
+
+```{r carga_datos}
+# Cargar librerías necesarias
+library(tximport)
+library(edgeR)
+library(readr)
+library(dplyr)
+library(pheatmap)
+library(ggplot2)
+library(knitr)
+
+# Crear carpeta de salida para los resultados de R si no existe
+dir.create("05_resultados_R", showWarnings = FALSE)
+
+# Definir y verificar las rutas de los archivos quant.sf de Salmon
+muestras <- c("AbrahamSimpson", "BartSimpson", "HomerSimpson", "LisaSimpson", "MaggieSimpson")
+archivos <- file.path("04_salmon_quant", muestras, "quant.sf")
+names(archivos) <- muestras
+
+# Verificar que existen todos los archivos antes de continuar
+stopifnot(all(file.exists(archivos)))
+
+# Cargar metadatos y tabla de equivalencia transcrito-gen (sin cabecera)
+design <- read.csv("00_inputs/Design.csv", header = TRUE, stringsAsFactors = FALSE)
+tx2gene <- read.delim("00_inputs/Transcrito_a_Gen.tsv", header = FALSE, sep = "\t", stringsAsFactors = FALSE)
+
+# Eliminar el número de versión (.1, .2...) en los identificadores de transcrito
+tx2gene[, 1] <- sub("\\..*", "", tx2gene[, 1])
+
+# Importar y agrupar conteos por gen corrigiendo por longitud de transcrito
+txi_gene <- tximport(
+  archivos,
+  type = "salmon",
+  tx2gene = tx2gene[, 1:2],
+  ignoreTxVersion = TRUE,
+  countsFromAbundance = "lengthScaledTPM"
+)
+
+# Guardar respaldo del objeto importado
+saveRDS(txi_gene, file = "05_resultados_R/txi_gene_salmon.rds")
+
+# Comprobar dimensiones de la matriz (37 genes x 5 muestras)
+dim(txi_gene$counts)
+```
+
+---
+
+# 3. Preparación de Metadatos, Filtrado y Normalización TMM
+
+Se seleccionan las cinco muestras correspondientes al contraste experimental, se define la variable `Condition` como factor estableciendo **Normopeso** como nivel basal de referencia y se crea el objeto `DGEList`. Posteriormente, se filtran los genes con baja expresión (`filterByExpr`) y se aplica la normalización **TMM** (*Trimmed Mean of M-values*) para corregir posibles sesgos técnicos en el tamaño de librería.
+
+```{r preprocesado_edger}
+# Filtrar la tabla de diseño para mantener solo las 5 muestras en el orden exacto
+rownames(design) <- design$Sample
+design_sub <- design[muestras, ]
+
+# Convertir Condition en factor y establecer Normopeso como categoría de referencia
+grupo <- factor(ifelse(design_sub$Condition == "Sobrepeso/Obeso1", "Obeso1", "Normopeso"))
+grupo <- relevel(grupo, ref = "Normopeso")
+
+# Crear el objeto DGEList de edgeR
+y <- DGEList(counts = txi_gene$counts, group = grupo)
+
+# Filtrar genes con baja expresión
+keep <- filterByExpr(y)
+y <- y[keep, , keep.lib.sizes = FALSE]
+
+# Normalizar los tamaños de librería mediante el método TMM
+y <- calcNormFactors(y, method = "TMM")
+
+# Mostrar resumen de tamaños de librería y factores de normalización
+kable(y$samples, caption = "Resumen de muestras, tamaños de librería y factores de normalización TMM")
+```
+
+---
+
+# 4. Modelado Estadístico y Análisis de Expresión Diferencial
+
+Para evaluar la expresión diferencial se construye la matriz de diseño lineal, se estima la dispersión biológica de los conteos y se ajusta un modelo lineal generalizado quasi-verosímil (`glmQLFit`), especialmente indicado para estudios con un número reducido de réplicas. Se consideran diferencialmente expresados aquellos genes que superan un umbral estricto de tasa de falsos descubrimientos (**FDR < 0,05**) y una magnitud de cambio mínima de 1,5 veces (**$|\log_2\text{FC}| > 0,58$**).
+
+```{r modelo_edger}
+# Crear la matriz de diseño experimental
+diseno <- model.matrix(~grupo)
+
+# Estimar la dispersión biológica
+y <- estimateDisp(y, diseno)
+
+# Ajustar el modelo lineal generalizado quasi-verosímil
+fit <- glmQLFit(y, diseno)
+
+# Realizar el contraste estadístico: Obeso1 frente a Normopeso (coeficiente 2)
+qlf <- glmQLFTest(fit, coef = 2)
+
+# Extraer la tabla completa ordenada por significación estadística
+resultados_completos <- topTags(qlf, n = Inf)$table
+
+# Filtrar los genes diferencialmente expresados (FDR < 0.05 y |logFC| > 0.58)
+diferenciales <- subset(resultados_completos, FDR < 0.05 & abs(logFC) > 0.58)
+
+# Guardar las tablas de resultados en formato CSV
+write.csv(resultados_completos, "05_resultados_R/Resultados_edgeR_Completos.csv")
+write.csv(diferenciales, "05_resultados_R/Resultados_edgeR_Diferenciales_FDR005.csv")
+
+# Mostrar tabla de genes diferencialmente expresados en el informe
+kable(diferenciales, digits = 4, caption = "Genes diferencialmente expresados confirmados por edgeR (FDR < 0.05 y |log2FC| > 0.58)")
+```
+
+---
+
+# 5. Visualización de Resultados
+
+A continuación se generan cuatro representaciones gráficas para evaluar la separación global de las muestras y el comportamiento de los genes alterados. Todas las figuras se exportan en alta resolución (300 ppp) a la carpeta `05_resultados_R/`.
+
+## 5.1. Gráfico MDS (Escalamiento Multidimensional)
+
+Representa las distancias entre muestras basadas en los cambios de expresión más relevantes, permitiendo comprobar si los grupos experimentales se segregan de forma natural.
+
+```{r mds_plot, fig.width=6.5, fig.height=5.5}
+# Guardar en disco
+png("05_resultados_R/1_MDS_Plot_edgeR.png", width = 1800, height = 1500, res = 300)
+plotMDS(y, col = ifelse(grupo == "Obeso1", "firebrick", "steelblue"), pch = 16, cex = 1.5, main = "MDS Plot - Obeso 1 vs Normopeso")
+legend("topright", legend = c("Obeso 1", "Normopeso"), col = c("firebrick", "steelblue"), pch = 16)
+dev.off()
+
+# Mostrar en el informe
+plotMDS(y, col = ifelse(grupo == "Obeso1", "firebrick", "steelblue"), pch = 16, cex = 1.5, main = "MDS Plot - Obeso 1 vs Normopeso")
+legend("topright", legend = c("Obeso 1", "Normopeso"), col = c("firebrick", "steelblue"), pch = 16)
+```
+
+## 5.2. MA Plot
+
+Muestra la relación entre la abundancia media de cada gen (eje X, en $\log_2\text{CPM}$) y su cambio de expresión entre grupos (eje Y, en $\log_2\text{FC}$). Las líneas discontinuas marcan el umbral de $|\log_2\text{FC}| = 0,58$.
+
+```{r ma_plot, fig.width=6.5, fig.height=5.5}
+# Guardar en disco a 600 ppp (alta resolución para póster)
+png("05_resultados_R/2_MA_Plot_edgeR.png", width = 3900, height = 3300, res = 600)
+plotMD(qlf, main = "MA Plot (Sobrepeso/Obeso1 vs Normopeso)")
+abline(h = c(-0.58, 0.58), col = "blue", lty = 2)
+dev.off()
+
+# Mostrar en el informe
+plotMD(qlf, main = "MA Plot (Sobrepeso/Obeso1 vs Normopeso)")
+abline(h = c(-0.58, 0.58), col = "blue", lty = 2)
+```
+
+## 5.3. Volcano Plot
+
+Combina la magnitud del cambio biológico ($\log_2\text{FC}$) frente a la significación estadística ($-\log_{10}\text{FDR}$), destacando en rojo los genes sobreexpresados y en azul los infraexpresados en el grupo *Obeso 1*.
+
+```{r volcano_plot, fig.width=7, fig.height=5.5}
+resultados_completos$Estado <- "No significativo"
+resultados_completos$Estado[resultados_completos$FDR < 0.05 & resultados_completos$logFC > 0.58] <- "Sobreexpresado"
+resultados_completos$Estado[resultados_completos$FDR < 0.05 & resultados_completos$logFC < -0.58] <- "Infraexpresado"
+resultados_completos$Gen <- rownames(resultados_completos)
+
+p_volcano <- ggplot(resultados_completos, aes(x = logFC, y = -log10(FDR), color = Estado, label = ifelse(Estado != "No significativo", Gen, ""))) +
+  geom_point(size = 3, alpha = 0.85) +
+  geom_text(vjust = -0.7, size = 3.5, show.legend = FALSE) +
+  scale_color_manual(values = c("Infraexpresado" = "steelblue", "No significativo" = "grey70", "Sobreexpresado" = "firebrick")) +
+  geom_vline(xintercept = c(-0.58, 0.58), linetype = "dashed") +
+  geom_hline(yintercept = -log10(0.05), linetype = "dashed") +
+  theme_minimal() +
+  labs(
+    title = "Volcano Plot (edgeR): Obeso 1 vs Normopeso",
+    x = "Log2 Fold Change",
+    y = "-Log10 FDR"
+  )
+
+ggsave("05_resultados_R/3_Volcano_Plot_edgeR.png", plot = p_volcano, width = 7, height = 5.5, dpi = 300)
+print(p_volcano)
+```
+
+## 5.4. Heatmap de Genes Diferencialmente Expresados
+
+Mapa de calor con agrupamiento jerárquico sobre los valores normalizados (`logCPM` escalados por filas) de los 7 genes significativos, incorporando las variables clínicas **Grupo**, **Edad** y **Sexo**. El dendrograma superior evidencia el agrupamiento perfecto por condición clínica, pero revela también el solapamiento con la edad y el sexo.
+
+```{r heatmap_diff, fig.width=7, fig.height=6}
+logCPM <- cpm(y, log = TRUE)
+matriz_diff <- logCPM[rownames(diferenciales), , drop = FALSE]
+anotacion <- data.frame(
+  Grupo = grupo,
+  Edad = design_sub$Edad,
+  Sexo = design_sub$Sexo,
+  row.names = muestras
+)
+
+ph4 <- pheatmap(
+  matriz_diff,
+  scale = "row",
+  annotation_col = anotacion,
+  main = "Heatmap Genes Diferenciales (edgeR)",
+  silent = TRUE
+)
+
+# Guardar en disco con tamaño ajustado
+ancho4 <- grid::convertWidth(sum(ph4$gtable$widths), "in", valueOnly = TRUE) + 0.5
+alto4  <- grid::convertHeight(sum(ph4$gtable$heights), "in", valueOnly = TRUE) + 0.5
+ragg::agg_png("05_resultados_R/4_Heatmap_edgeR.png",
+              width = max(ancho4, 7), height = max(alto4, 6), units = "in", res = 300)
+grid::grid.newpage()
+grid::grid.draw(ph4$gtable)
+dev.off()
+
+# Mostrar en el informe HTML
+grid::grid.newpage()
+grid::grid.draw(ph4$gtable)
+```
+
+## 5.5. Tabla Visual de Conteos Normalizados por Persona y Gen
+
+Para facilitar la comparación directa con el flujo principal del grupo, se representa la matriz de **conteos normalizados mediante TMM** en cada celda, manteniendo exactamente el mismo código visual: columnas ordenadas por grupo experimental (**Obeso 1** frente a **Normopeso**) y filas ordenadas según el sentido del cambio (**Sube en Obeso 1** frente a **Baja en Obeso 1**).
+
+```{r tabla_visual_conteos, fig.width=8.5, fig.height=5}
+# 0. Obtener matriz de conteos normalizados TMM
+norm <- cpm(y, normalized.lib.sizes = TRUE) * mean(y[["samples"]][["lib.size"]]) / 1e6
+
+# 1. Orden: primero Obeso1 y después Normopeso; primero los genes que suben y después los que bajan
+orden_mue  <- c(which(grupo == "Obeso1"), which(grupo == "Normopeso"))
+genes_sube <- rownames(diferenciales)[diferenciales[["logFC"]] > 0]
+genes_baja <- rownames(diferenciales)[diferenciales[["logFC"]] < 0]
+orden_gen  <- c(genes_sube, genes_baja)
+
+tabla <- round(norm[orden_gen, orden_mue, drop = FALSE])
+colnames(tabla) <- sub("Simpson", "", colnames(tabla))
+
+# Guardar tabla numérica en CSV
+write.csv(tabla, "05_resultados_R/Tabla_Conteos_Normalizados_edgeR.csv")
+
+# 2. Anotaciones: grupo de cada persona y sentido del cambio de cada gen
+anot_c <- data.frame(Grupo = grupo[orden_mue], row.names = colnames(tabla))
+anot_f <- data.frame(
+  Cambio = ifelse(orden_gen %in% genes_sube, "Sube en Obeso 1", "Baja en Obeso 1"),
+  row.names = orden_gen
+)
+anot_cols <- list(
+  Grupo  = c(Normopeso = "#2E86C1", Obeso1 = "#C0392B"),
+  Cambio = c("Sube en Obeso 1" = "#E6B0AA", "Baja en Obeso 1" = "#AED6F1")
+)
+
+ph5 <- pheatmap(
+  tabla,
+  cluster_rows = FALSE, cluster_cols = FALSE,
+  gaps_col = sum(grupo == "Obeso1"),
+  gaps_row = length(genes_sube),
+  display_numbers = TRUE, number_format = "%.0f",
+  number_color = "black", fontsize_number = 14,
+  color = colorRampPalette(c("white", "#C6DBEF", "#6BAED6"))(50),
+  annotation_col = anot_c, annotation_row = anot_f, annotation_colors = anot_cols,
+  annotation_names_row = FALSE,
+  cellwidth = 70, cellheight = 32, border_color = "white",
+  fontsize = 12, fontsize_row = 13, fontsize_col = 13, angle_col = 0,
+  main = "Conteos normalizados por persona y gen (edgeR)",
+  silent = TRUE
+)
+
+# 3. Guardar en archivo PNG a alta resolución sin recortes
+ancho5 <- grid::convertWidth(sum(ph5$gtable$widths), "in", valueOnly = TRUE) + 0.5
+alto5  <- grid::convertHeight(sum(ph5$gtable$heights), "in", valueOnly = TRUE) + 0.5
+ragg::agg_png("05_resultados_R/5_Tabla_Conteos_Normalizados_edgeR.png",
+              width = ancho5, height = alto5, units = "in", res = 300)
+grid::grid.newpage()
+grid::grid.draw(ph5$gtable)
+dev.off()
+
+# 4. Mostrar directamente en el informe HTML
+grid::grid.newpage()
+grid::grid.draw(ph5$gtable)
+```
+
+---
+
+# 6. Interpretación Biológica y Limitaciones del Estudio
+
+## 6.1. Interpretación fisiopatológica de los genes alterados
+
+El análisis de validación con **Salmon + edgeR** confirma de manera robusta la desregulación del eje hipotalámico **leptina-melanocortina**, identificando **7 genes diferencialmente expresados** altamente consistentes:
+
+* **Genes sobreexpresados en Obeso 1 (2 genes):** **LEPR** (receptor de leptina) y **PCSK1** (proproteína convertasa subtilisina/kexina tipo 1). Su incremento sugiere un mecanismo compensatorio del eje hipotalámico para intentar amplificar la recepción periférica y el procesamiento enzimático de señales anorexigénicas.
+* **Genes infraexpresados en Obeso 1 (5 genes):** **MC4R** (receptor de melanocortina 4), **BDNF** (factor neurotrófico derivado del cerebro), **NTRK2** (receptor neurotrófico TrkB), **LEP** (leptina) y **CADM2** (molécula de adhesión celular 2). La caída simultánea del receptor efector *MC4R* y su vía neurotrófica posterior (*BDNF/NTRK2*) indica un bloqueo en la ejecución de la señal de saciedad, favoreciendo un balance energético positivo.
+
+*(Nota metodológica: Al emplear el enfoque conservador quasi-likelihood de edgeR sobre el flujo paired-end, los genes SH2B1 y POMC se sitúan justo en el límite de significación estadística, confirmando la alta concordancia entre metodologías).*
+
+## 6.2. Advertencia sobre el diseño experimental
+
+Los resultados obtenidos deben interpretarse estrictamente como **exploratorios** y no como evidencia causal definitiva debido a tres factores críticos:
+
+1. **Tamaño muestral reducido:** El contraste dispone únicamente de 2 réplicas biológicas en el grupo *Sobrepeso/Obeso1* frente a 3 en *Normopeso*, lo que limita la potencia estadística.
+2. **Variables de confusión (Edad y Sexo):** Como refleja el *Heatmap*, existe un solapamiento completo entre la condición clínica y las covariables demográficas: los individuos del grupo *Obeso 1* son varones adultos (40 y 80 años), mientras que el grupo *Normopeso* está compuesto por población infantil (1 a 10 años). Por tanto, parte de las diferencias transcripcionales observadas pueden deberse a procesos de desarrollo etario o dimorfismo sexual.
+3. **Naturaleza simulada de los datos:** Las lecturas proceden de un conjunto sintético dirigido a un panel restringido de 37 genes.
+
+---
+
+# 7. Información de la Sesión (Reproducibilidad)
+
+```{r session_info}
+sessionInfo()
+```
